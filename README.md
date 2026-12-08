@@ -1,96 +1,168 @@
 # Aries
 
-Aries is a project aimed at exploring constraint-programming techniques for [automated planning and scheduling](https://en.wikipedia.org/wiki/Automated_planning_and_scheduling).
-It relies on an original implementation of a constraint solver with optional variables and clause learning to which various scheduling or automated planning problems can be submitted.
+Aries is a Rust workspace exploring constraint-programming techniques for automated planning and scheduling.
+Its core is the `aries-solver` crate (`solver/Cargo.toml`: "The Aries constraint programming solver for discrete
+optimization."). The solver mixes techniques from constraint programming, SAT and SMT: finite-domain variables,
+literals over variable bounds, explanation and clause learning, and native optional variables whose presence in a
+solution is decided by a literal (`solver/README.md`). On top of the solver sit a disjunctive-scheduling CLI, a family
+of PDDL/HDDL planning crates, a MiniZinc (FlattenZinc) interface, a `unified-planning` Python integration served over
+gRPC, and benchmarking utilities. A small Elixir control plane (`paas/`, app `:aries_paas`, `paas/mix.exs`) wraps the
+preserved `aries-plan` binary without rewriting the planner (`paas/README.md`).
 
+The project originates with Arthur Bit-Monnot and the upstream repository at github.com/plaans/aries. This checkout is
+github.com/seanchatmangpt/aries on branch `master`; `FORWARD_DEPLOYMENT.md` records that the upstream README,
+authorship, license and governance statements remain authoritative.
 
-## Constraint Programming Solver
+## Getting started
 
-**Crate: [`aries-solver`](https://github.com/plaans/aries/tree/master/solver)**
+Requirements: a Rust toolchain. The `paas/` sub-project additionally needs Elixir ~> 1.18 and a built `ggen` binary.
+Python tooling is managed with `uv` (`pyproject.toml` declares `requires-python = ">=3.14"`; the UP plugin's
+dependencies are in `planning/unified/requirements.txt`). Benchmark problems are Git LFS objects (`.gitattributes`
+routes `*.zip` through LFS), so run `git lfs pull` before the `ci` recipes. External PDDL/HDDL domains are not tracked;
+`planning/ext/init.sh` clones `tyr-ipc-domains` and `ipc2020-domains` into `planning/ext/pddl` and `planning/ext/hddl`.
 
-Previous research has shown that while obtaining state-of-the-art performance with constraint-based approaches to planning is possible, it requires pushing the inference capabilities of existing combinatorial solver beyond their current capabilities.
-The Aries project thus provides an innovative combinatorial solver that is built from the ground up by (1) mixing several techniques from constraint programming and automated reasoning, and (2) providing original representations and technologies relevant for automated planning:
+### Building the workspace
 
+The workspace (`Cargo.toml`, `resolver = "2"`) has 19 members. The exact build and test invocations used by CI are in
+`.github/workflows/aries.yml`: workspace unit tests with `--all-targets`, repeated with the `aries-solver/i64` and
+`aries-solver/i128` integer-width features; `--profile ci` builds of the `aries_fzn` and `pddl-parser` binaries (the
+latter through `just ci-pddl-parse-all`); and a `--release` build of the `up-server` gRPC binary that is packaged for
+PyPI. `planning/engine/README.md` also documents a global install of the `ape` CLI from `planning/engine/`.
 
-- **Finite domain CSP**: at the core of a model are discrete variables with a finite domain denoting the set of possible values they can take.
-- Various **inference engines** are provided in the solver, conceptually similar to the *theories* of SMT solvers and bringing support for e.g. clauses, simple temporal networks or arbitrary CP propagators.
-- **Explanation and Clause learning** are a central component in the solver.
-- native support for **optional variables**: some variables can be optional: their presence in the solution will be determined by the value of a literal.
-  This allows eager reasoning and constraint propagation by decoupling the presence literal and the domain of the variable.
+Running the scheduling CLI once built (`examples/scheduling/README.md`; that README writes the third path as
+`instances/flexible/...`, assuming the working directory is `examples/scheduling/`, and names the first two instances
+with a `.txt` extension although the tracked files are `.osp` and `.jsp`):
 
-While the aries solver library is built with automated planning problems in mind, it remains a general purpose solver that can be used for other combinatorial problems.
-It was in particular shown to have state of the art performance on several scheduling problems (jobshop, openshop, flexible jobshop and variants).
+```sh
+./target/release/scheduler openshop examples/scheduling/instances/openshop/taillard/tai04_04_01.osp
+./target/release/scheduler jobshop examples/scheduling/instances/jobshop/la01.jsp
+./target/release/scheduler flexible examples/scheduling/instances/flexible/hu/edata/la01.fjs
+./target/release/ape --help
+```
 
+Solver examples live in `solver/examples/` (`sudoku`, `nqueens`, `knapsack`, `ilp`, `sat`, `orienteering`);
+`solver/README.md` walks through a small makespan model built on `aries_solver::prelude::*`.
 
-## Automated Planning with Aries
+### Justfile recipes (`justfile`)
 
-Aries support solving problems in the PDDL and HDDL formats for specifying problems and provides an integration with the [`unified-planning`](https://github.com/aiplan4eu/unified-planning) library.
+The justfile sets `dotenv-load`, so `.env` at the repository root (PYTHONPATH entries for the UP plugin and submodule,
+`UP_ARIES_DEV=true`, `MZN_SOLVER_PATH=aries_fzn/share`) is loaded for every recipe.
 
-A planning problem is translated into an internal representation based on *chronicles*: data structures that specify the requirements and effects of an action.
-Chronicles allow a rich temporal representation of an action and is especially useful for representing hierarchical problems where an abstract action can be decomposed into finer-grained ones.
-This representation allows for quite natural encoding of the planning problem into a constraint satisfaction problem that can be solved with our internal CP solver.
+| Recipe | Purpose |
+|---|---|
+| `just ci` | Runs `ci-up-solve`, `ci-up-val`, `ci-ipc`, `ci-warm-up` in sequence |
+| `just up-solve <problem>` / `just up-export <problem>` | Solve or dump one UP test case via `planning/unified/scripts/cli.py` |
+| `just ipc-solve +<problems>` | Run `ci/ipc.py` on specific IPC problems (sets `ARIES_UP_ASSUME_REALS_ARE_INTS=true`) |
+| `just fzn-build`, `just minizinc +args` | Build `aries_fzn`, copy it to `aries_fzn/share`, invoke MiniZinc with `--solver aries` |
+| `just ci-pddl-parse-all` | Parse every `instance-1.*ddl` under `planning/ext/pddl` with the `pddl-parser` binary |
+| `just ci-ape-val-opt`, `just ci-ape-solve` | Validate and optimise plans; check the problems listed in `ci/problems.toml` |
+| `just bench-jsp`, `just bench-fjs` | Run `scheduler` with the `perf` profile over the instance lists in `benches.jsp` / `benches.fjs` (neither list file is tracked at HEAD, so both recipes need one supplied locally) |
+| `just samply <bin> +args` | Profile a binary with samply |
 
-The planning features are split into families of crates:
+### unified-planning integration
 
-- `aries-planners` provides automated planning solvers and was initially developed together with the CP solvers. It has been the bedrock of our planning research until 2025 but is not anymore under active development.
-- `aries-planning-engine` is a new, under development, solver for PDDL that is builds on the lessons learned to develop a new, more capable solver with a much more comprehensive support for PDDL. It has not reached feature-parity with `aries-planners` yet but is expected to replace it eventually
+`planning/unified/plugin/` packages `up-aries`, which exposes the `aries`, `aries-opt` and `aries-val` engines to the
+[`unified-planning`](https://github.com/aiplan4eu/unified-planning) library (classical, numeric over integers, temporal
+and hierarchical planning; see `planning/unified/plugin/README.md`). Released versions ship platform binaries on PyPI
+(`pip install up-aries`). For development, `source planning/unified/dev.env` sets `UP_ARIES_DEV=true` so the plugin
+rebuilds the `up-server` gRPC binary from source. The `unified-planning` repository is a git submodule at
+`planning/unified/deps/unified-planning`; the protobuf definition is `planning/grpc/api/src/unified_planning.proto`.
+At this commit `planning/unified/plugin/up_aries/bin/` holds only `__init__.py`; platform binaries are release
+artefacts, not tracked files.
 
+### MiniZinc interface
 
-## Repository Content
+`aries_fzn` (`aries_fzn/README.md`) solves FlattenZinc models. Add `aries_fzn/share` to `MZN_SOLVER_PATH` so MiniZinc
+discovers `share/aries.msc`, then `minizinc --solver aries aries_fzn/examples/nqueens.mzn -D n=8`.
 
-The repository in split into multiple components as crates in cargo workspace:
+## Workspace crates
 
-| Crate | Status | Description |
-|:-:|:-:|:-|
-| **-- CP --** | | |
-|[`aries-solver`](https://github.com/plaans/aries/tree/master/solver) | [![crates.io](https://img.shields.io/crates/v/aries-solver.svg)](https://crates.io/crates/aries-solver) | Constraint Programming library, central to all solvers developed in the project.|
-|[`aries-scheduler`](https://github.com/plaans/aries/tree/master/examples/scheduling) | - | CLI solver for scheduling with state-of-the-art performance on jobshop, openshop, flexible jobshop. |
-|[`aries-sat`](https://github.com/plaans/aries/tree/master/examples/sat) | example | Minimal SAT solver. |
-|[`aries-fzn`](https://github.com/plaans/aries/tree/master/aries_fzn) | experimental | Experimental flatzinc interface for aries. |
-| **-- Planning --** | | |
-|[`aries-planning-engine`](https://github.com/plaans/aries/tree/master/planning/engine) | experimental | APE: CLI for solving (PDDL) planning problems. Features: parsing, solving, validation. Based on `planx` and `timelines`.  |
-|[`aries-planx`](https://github.com/plaans/aries/tree/master/planning/planx) | - | Library providing a planning model and a comprehensive PDDL parser. |
-|[`aries-timelines`](https://github.com/plaans/aries/tree/master/planning/timelines) | experimental | Overlay on top of `aries-solver` that exposes planning/scheduling primitives for CP (tasks, conditions, effects, ...) |
-|[`aries-planners`](https://github.com/plaans/aries/tree/master/planning/planners) | deprecated | CLI solver for PDDL/HDDL. Fully functional but expected to be superseeded by `aries-planning-engine` in the future. |
-|[`up-aries`](https://github.com/plaans/aries/tree/master/planning/unified/plugin) | [![pypi.org](https://img.shields.io/pypi/v/up-aries)](https://pypi.org/project/up-aries/) | Integration of `aries-plan` as a backend solver for the [`unified-planning`](https://github.com/aiplan4eu/unified-planning) python library.|
-| **-- Utils --** | | |
-|[`aries-env-param`](https://github.com/plaans/aries/tree/master/utils/env_param) | [![crates.io](https://img.shields.io/crates/v/aries-env-param.svg)](https://crates.io/crates/aries-env-param) | Utility to allow overriding a solver's internal parameter with environment variables. |
-|[`aries-datalog`](https://github.com/plaans/aries/tree/master/utils/datalog) | - | Minimal datalog engine designed for grounding plannning problems. |
-|[`aries-bench`](https://github.com/plaans/aries/tree/master/bench/bench) | - | CLI util for processing benchmark results. |
-|[`aries-bench-data`](https://github.com/plaans/aries/tree/master/bench/data) | - | Minimal library allowing solvers to export benchmark results in a standard format. |
+Package names below are the `name` fields of each `Cargo.toml`; the `Binary` column lists `[[bin]]` targets.
 
+| Directory | Package | Binary | Role |
+|---|---|---|---|
+| `solver/` | `aries-solver` 0.6.0 | - | CP solver library: `core`, `model`, `solver`, `reasoners`, `backtrack`, `collections`, `lang`, `prelude` |
+| `examples/scheduling/` | `aries_scheduling` | `scheduler` | CLI for jobshop, openshop and flexible jobshop; instances under `examples/scheduling/instances/` |
+| `examples/sat/` | `aries_sat` | `aries-sat` | Minimal SAT solver on the `aries-solver` clause engine |
+| `examples/smt/`, `examples/gg/`, `examples/knapsack/` | `aries_smt`, `aries_gg`, `aries_knapsack` | `gg`, `aries-knapsack` | Further solver examples (SMT integration tests, a forward-search PDDL planner, knapsack) |
+| `aries_fzn/` | `aries_fzn` | - | Experimental MiniZinc / FlattenZinc interface |
+| `planning/engine/` | `aries-plan-engine` | `ape` | APE: PDDL parsing, plan validation, plan optimisation, domain repair (`planning/engine/README.md`) |
+| `planning/planx/` | `planx` | `pddl-parser` | Planning model and PDDL parser; `find_domain_of` domain-file conventions |
+| `planning/timelines/` | `aries-timelines` | - | Overlay on `aries-solver` exposing tasks, conditions and effects for planning and scheduling |
+| `planning/planning/` | `aries_planning` | - | Chronicle-based planning model (`chronicles`, `classical`, `legacy`, `parsing`) |
+| `planning/planners/` | `aries_planners` | `planning-domain`, `aries-plan`, `aries-pddl-parser` | PDDL/HDDL planner CLI; the bedrock of the planning research until 2025, now deprecated in favour of APE |
+| `planning/validator/` | `aries_plan_validator` | - | Plan validator (`validate_upf`) covering most UP features |
+| `planning/grpc/api/`, `planning/grpc/server/` | `unified_planning`, `aries_grpc_server` | `up-server` | Protobuf bindings and the gRPC server used by the UP plugin (`planning/grpc/README.md`) |
+| `utils/env_param/` | `aries-env-param` | - | `EnvParam`: solver parameters overridable through environment variables |
+| `utils/datalog/` | `aries-datalog` | `grounding_benchmark` | Minimal Datalog engine designed for grounding planning problems |
+| `bench/data/`, `bench/bench/` | `aries-bench-data`, `aries-bench` | `aries-bench` | Standard benchmark-result format and a CLI to aggregate, tabulate and plot results (`bench/README.md`) |
 
+`paas/` is an Elixir/Mix project outside the Cargo workspace: Ash resources, an AshR2RML pipeline and a Reactor with a
+single DO edge (`AriesPaaS.Steps.Actuate`) that shells out to `aries-plan`. `.github/workflows/aries-paas.yml` builds
+the `aries-plan` binary, manufactures the public-ontology projection with a pinned `ggen`, then runs the Mix project
+with warnings as errors. `paas/ontology/public-capabilities.ttl` defines individuals against SKOS, PROV-O, P-Plan, ODRL,
+OWL-Time, QUDT, R2RML and SHACL.
 
+## Documentation
 
+- `doc/` is an mdbook (`doc/book.toml`, title "Aries Documentation"): variables, literals, optional variables,
+  resources, SAT reasoning on optionals, and the STN / difference-logic theory (`doc/src/SUMMARY.md`).
+- `docs/jira/` holds dated survey, migration and land-or-delete notes (`v26.9.19`, `v26.11.16`, `v26.11.17`).
+- `ci/` contains the Python drivers behind the CI jobs: `sat.py`, `scheduling.py`, `gg.py`, `ipc.py`, `ape-solve.py`,
+  `ape-val.py`, plus `pddl.sh` and `problems.toml`.
+- `planning/scripts/aries_utils` is a `uv` workspace member (distribution `aries-utils`, import package `aries_utils`)
+  with APE and validation helpers.
 
 ## Contributors
 
-- Arthur Bit-Monnot (@arbimo): Main author and maintainer
-- Roland Godet (@Shi-Raida): support for numeric state-variables in automated planner, plan validator
+- Arthur Bit-Monnot (@arbimo): main author and maintainer
+- Roland Godet (@Shi-Raida): numeric state variables in the automated planner, plan validator
 - Nika Beriachvili (@nrealus): assumptions and incremental solving API, explanations
-- Titouan Seraud (@titorau): minizinc interface (flatzinc solver)
+- Titouan Seraud (@titorau): MiniZinc interface (FlattenZinc solver)
 
-Above is the list of persons with recurring contributions, that have contributed significant parts of the libraries. A comprehensive list of all contributors (often for isolated bugfixes or features) is available in the [contributors section](https://github.com/plaans/aries/graphs/contributors?all=1).
-
-
-
+The full list is in the upstream repository's contributor graph (github.com/plaans/aries).
 
 ## References
 
-*Aries* is developed in an academic context and the project has been the subject and many aspects of the solver are the subject of academic publications.
+Aries is developed in an academic context; the solver and planner are the subject of the following publications.
 
- - CP solver core and scheduling solver
-   - Arthur Bit-Monnot. *Enhancing Hybrid CP-SAT Search for Disjunctive Scheduling* -- ECAI 2023 [🔗](https://hal.science/hal-04174800)
-   - Arthur Bit-Monnot. *Revisiting Optional Variables in Lazy Clause Generation Solvers for Flexible Scheduling* -- CP 2026 [🔗](https://doi.org/10.4230/LIPIcs.CP.2026.7)
- - Papers on automated planning behind Aries:
-   - Arthur Bit-Monnot, Roland Godet. *Towards Canonical and Minimal Solutions in a Constraint-based Plan-Space Planner* -- ECAI 2025 [🔗](https://hal.science/hal-05226061)
-   - Roland Godet, Arthur Bit-Monnot, Charles Lesire-Cabaniols. *When Quality Matters: Constraint Programming for Automated Temporal and Numeric Planning* -- ICTAI 2025 [🔗](https://hal.science/hal-05376434)
-   - Arthur Bit-Monnot. *Experimenting with Lifted Plan-Space Planning as Scheduling: Aries in the 2023 IPC* -- 2023 International Planning Competition [🔗](https://hal.science/hal-04174737)
-   -  Nika Beriachvili, Arthur Bit-Monnot. *A Constraint Formulation for Domain Repair with Ground or Lifted Test Plans* -- ICAPS 2026 [🔗](https://hal.science/hal-05581113v2)
-   - Roland Godet, Arthur Bit-Monnot. *Chronicles for Representing Hierarchical Planning Problems with Time* -- ICAPS Hierarchical Planning Workshop (HPlan) [🔗](https://hal.science/hal-03690713)
+- Solver core and scheduling
+  - Arthur Bit-Monnot. *Enhancing Hybrid CP-SAT Search for Disjunctive Scheduling*, ECAI 2023.
+    <https://hal.science/hal-04174800>
+  - Arthur Bit-Monnot. *Revisiting Optional Variables in Lazy Clause Generation Solvers for Flexible Scheduling*,
+    CP 2026. <https://doi.org/10.4230/LIPIcs.CP.2026.7>
+- Automated planning
+  - Arthur Bit-Monnot, Roland Godet. *Towards Canonical and Minimal Solutions in a Constraint-based Plan-Space
+    Planner*, ECAI 2025. <https://hal.science/hal-05226061>
+  - Roland Godet, Arthur Bit-Monnot, Charles Lesire-Cabaniols. *When Quality Matters: Constraint Programming for
+    Automated Temporal and Numeric Planning*, ICTAI 2025. <https://hal.science/hal-05376434>
+  - Arthur Bit-Monnot. *Experimenting with Lifted Plan-Space Planning as Scheduling: Aries in the 2023 IPC*.
+    <https://hal.science/hal-04174737>
+  - Nika Beriachvili, Arthur Bit-Monnot. *A Constraint Formulation for Domain Repair with Ground or Lifted Test
+    Plans*, ICAPS 2026. <https://hal.science/hal-05581113v2>
+  - Roland Godet, Arthur Bit-Monnot. *Chronicles for Representing Hierarchical Planning Problems with Time*,
+    ICAPS Hierarchical Planning Workshop (HPlan). <https://hal.science/hal-03690713>
 
 ## License
 
-Licensed under either of *Apache License, Version 2.0* or *MIT license* at your option.
+Dual-licensed under either the Apache License, Version 2.0 (`LICENSE-APACHE-2`) or the MIT license (`LICENSE-MIT`) at
+your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this
+repository by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional
+terms or conditions.
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this repository by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+## Repository status
+
+| Item | Value | How it was derived |
+|---|---|---|
+| As-of commit | `b551538a51` | `git rev-parse HEAD` |
+| Branch | `master` (remote github.com/seanchatmangpt/aries) | `git branch --show-current` |
+| Primary language | Rust: 83651 `.rs` lines over 407 files | `git ls-files '*.rs' \| xargs wc -l` |
+| Other source lines | `.py` 3033, `.proto` 932, `.ex`+`.exs` 780, `.yml` 548, `.sh` 113, `.ttl` 42 | `git ls-files '<ext>' \| xargs wc -l` per extension |
+| Active source lines | 83651 (`.rs`) | `git ls-files '*.rs' \| xargs wc -l` |
+| Tracked files | 1774 | `git ls-files \| wc -l` |
+| Last commit | 2026-12-05T21:51:46-08:00, "chore: preserve in-flight work (sweep 2026-12-05)" | `git log -1 --format='%cI %s'` |
+| README last changed | 2026-07-18 | `git log -1 --format=%cI -- README.md` |
+| Status | active | 2 commits in the 30 days before 2026-12-08: `git log --since='30 days ago' --oneline \| wc -l` |
+
+Evidence for the status word: the most recent commits are dated 2026-12-05 and 2026-11-16, both within 30 days of this
+sweep. The repository has 2629 commits since the initial import on 2019-05-22 (`git log --oneline | wc -l`).
